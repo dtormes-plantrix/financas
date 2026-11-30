@@ -40,6 +40,7 @@ export function quemEnviou(numero: string, pessoas: Map<string, Exclude<Dono, "c
 export type Recado =
   | { id: string; de: string; tipo: "texto"; texto: string }
   | { id: string; de: string; tipo: "arquivo"; midiaId: string; legenda: string }
+  | { id: string; de: string; tipo: "audio"; midiaId: string }
   | { id: string; de: string; tipo: "botao"; resposta: "sim" | "nao" }
   | { id: string; de: string; tipo: "relatorio"; qual: TipoRelatorio }
   | { id: string; de: string; tipo: "vencidas" }
@@ -55,25 +56,30 @@ export function recadosDoPacote(pacote: unknown): Recado[] {
       for (const m of (ch.value?.messages ?? []) as Record<string, any>[]) {
         const base = { id: String(m.id ?? ""), de: String(m.from ?? "") };
         if (!base.id || !base.de) continue;
-        const texto = m.type === "text" ? String(m.text?.body ?? "") : "";
-        const baixa = texto ? pedidoDeBaixa(texto) : null;
-        if (baixa) lista.push({ ...base, tipo: "baixa", quais: baixa });
-        else if (texto && ehPedidoDeVencidas(texto)) lista.push({ ...base, tipo: "vencidas" });
-        else if (m.type === "text" && !pedidoDeRelatorio(texto)) lista.push({ ...base, tipo: "texto", texto });
+        if (m.type === "text") lista.push(recadoDeTexto(base, String(m.text?.body ?? "")));
         else if (m.type === "interactive" && m.interactive?.type === "button_reply")
           lista.push({ ...base, tipo: "botao", resposta: m.interactive.button_reply?.id === "sim" ? "sim" : "nao" });
         else if (m.type === "button" && String(m.button?.payload ?? "").startsWith("relatorio"))
           lista.push({ ...base, tipo: "relatorio", qual: String(m.button.payload).endsWith("fechamento") ? "fechamento" : "semanal" });
-        else if (m.type === "text" && pedidoDeRelatorio(String(m.text?.body ?? "")))
-          lista.push({ ...base, tipo: "relatorio", qual: pedidoDeRelatorio(String(m.text.body))! });
         else if (m.type === "button") lista.push({ ...base, tipo: "botao", resposta: ehSim(String(m.button?.text ?? "")) ? "sim" : "nao" });
         else if (m.type === "image" || m.type === "document")
           lista.push({ ...base, tipo: "arquivo", midiaId: String(m[m.type]?.id ?? ""), legenda: String(m[m.type]?.caption ?? "") });
+        else if (m.type === "audio" && m.audio?.id) lista.push({ ...base, tipo: "audio", midiaId: String(m.audio.id) });
         else lista.push({ ...base, tipo: "outro" });
       }
     }
   }
   return lista;
+}
+
+/** Texto digitado (ou áudio já transcrito) -> o recado certo: baixa, vencidas, relatório ou lançamento. */
+export function recadoDeTexto(base: { id: string; de: string }, texto: string): Recado {
+  const baixa = pedidoDeBaixa(texto);
+  if (baixa) return { ...base, tipo: "baixa", quais: baixa };
+  if (ehPedidoDeVencidas(texto)) return { ...base, tipo: "vencidas" };
+  const relatorio = pedidoDeRelatorio(texto);
+  if (relatorio) return { ...base, tipo: "relatorio", qual: relatorio };
+  return { ...base, tipo: "texto", texto };
 }
 
 const semAcento = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
@@ -124,6 +130,7 @@ export const AJUDA = [
   "• gasolina 200 pix Sicredi",
   "• recebi 1500 aluguel",
   "• foto ou PDF de um comprovante",
+  "• áudio falando o gasto (ex.: \"gastei 85 no mercado no cartão MP\")",
   "Errou? Responda *desfaz* que eu apago o último que lancei.",
   "Quer ver como está o mês? Mande *resumo* (ou *fechamento*, para o mês passado).",
   "Para dar baixa em contas já pagas, mande *vencidas*.",
