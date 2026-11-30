@@ -124,6 +124,27 @@ export function ehAjuda(texto: string): boolean {
   return /^(oi|ola|ajuda|menu|help|bom dia|boa tarde|boa noite)\b/.test(semAcento(texto));
 }
 
+/**
+ * Nomes da casa para o Whisper escrever certo no áudio (vai no campo "prompt" da transcrição).
+ * O Whisper usa o texto como exemplo de grafia: basta o nome bem escrito, não a pronúncia.
+ * Limite da Groq: ~224 tokens, por isso a lista é curta e sem repetir.
+ */
+export const NOMES_DA_CASA = [
+  // família e bancos
+  "Diego", "Jô", "João", "Miguel", "Mercado Pago", "Nubank", "Sicredi", "Inter", "Banco do Brasil", "Asaas",
+  // trabalho e negócios
+  "Plantrix", "Famato", "Logorama", "Contabilivre", "Studio Pilates", "Espaço",
+  // pessoas e lugares do dia a dia
+  "Jonatan", "Terezinha", "Leonardo Sarno", "Elio Pedro", "Nilce", "Amazonia", "Oglacyr", "Vagner",
+  "Sic Bartão", "Marcos Riccelly", "Marcos Garbin", "Purifikar", "Melissa", "E.L Imobiliária",
+  // serviços
+  "iFood", "Pix", "Magnific", "Anthropic", "Adobe", "Microsoft 365", "Google One",
+];
+
+export function promptDaTranscricao(nomes: string[] = NOMES_DA_CASA): string {
+  return `Gastos e entradas da família no Pix, débito ou cartão. Nomes: ${[...new Set(nomes)].join(", ")}.`;
+}
+
 export const AJUDA = [
   "Oi! Me mande um gasto ou uma entrada que eu lanço no app. Exemplos:",
   "• mercado 85 cartão MP",

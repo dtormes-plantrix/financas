@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { normalizar } from "../src/lib/comprovante";
-import { assinaturaValida, ehDesfazer, lerPessoas, montarLancamento, quemEnviou, recadoDeTexto, recadosDoPacote, textoConfirmacao } from "../src/lib/whatsapp";
+import { assinaturaValida, ehDesfazer, lerPessoas, montarLancamento, quemEnviou, promptDaTranscricao, recadoDeTexto, recadosDoPacote, textoConfirmacao } from "../src/lib/whatsapp";
 import type { Cartao, Categoria, Conta } from "../src/lib/tipos";
 
 const conta = (id: string, nome: string, dono: "diego" | "jo"): Conta =>
@@ -50,6 +50,13 @@ describe("whatsapp", () => {
     expect(recadoDeTexto(b, "Gastei 85 no mercado")).toEqual({ ...b, tipo: "texto", texto: "Gastei 85 no mercado" });
     expect(recadoDeTexto(b, "Resumo").tipo).toBe("relatorio");
     expect(recadoDeTexto(b, "paguei 1 e 3")).toEqual({ ...b, tipo: "baixa", quais: [1, 3] });
+  });
+
+  it("prompt da transcrição traz os nomes da casa e cabe no limite da Groq", () => {
+    const p = promptDaTranscricao();
+    expect(p).toContain("Terezinha");
+    expect(p).toContain("Purifikar");
+    expect(p.length).toBeLessThan(600); // ~224 tokens
   });
 
   it("monta a compra no cartão certo, com categoria", () => {

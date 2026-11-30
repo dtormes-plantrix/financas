@@ -26,6 +26,7 @@ import {
   ehSim,
   lerPessoas,
   montarLancamento,
+  promptDaTranscricao,
   quemEnviou,
   recadoDeTexto,
   recadosDoPacote,
@@ -322,6 +323,7 @@ async function transcrever(midiaId: string): Promise<string> {
   form.append("file", new Blob([bytes as BlobPart], { type: tipo }), `audio.${ext}`);
   form.append("model", "whisper-large-v3");
   form.append("language", "pt");
+  form.append("prompt", promptDaTranscricao()); // ajuda a escrever certo os nomes da casa
   form.append("response_format", "json");
   form.append("temperature", "0");
   const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {

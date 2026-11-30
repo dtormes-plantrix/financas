@@ -42,6 +42,7 @@ apagar o último. Só os números do Diego e da Jô são atendidos.
 Mande um áudio falando o gasto ("gastei 85 no mercado no cartão MP"). O app transcreve
 com o Whisper da Groq, responde "🎤 Entendi: ..." e segue como se fosse texto (vale também
 para "resumo", "vencidas", "paguei 1 3", "desfaz", "sim"/"não").
+A lista de nomes da casa (para o áudio escrever certo) fica em `NOMES_DA_CASA`, em `src/lib/whatsapp.ts`.
 
 Precisa da variável `GROQ_API_KEY` na Vercel (chave criada em console.groq.com > API Keys).
 
