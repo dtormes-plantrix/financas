@@ -2,10 +2,11 @@
 // Cada linha do PDF vira: já lançado, falta lançar, ou fora da conta (pagamento de fatura, rendimento...).
 
 import { chaveDoExtrato } from "../recorrentes";
-import type { Cartao, Conta, Dono, FonteRenda, Lancamento } from "../tipos";
+import type { Cartao, Conta, Dono, FonteRenda, Lancamento, Negocio } from "../tipos";
 import { ehPagamentoDeFatura, type ArquivoLido, type Banco, type ItemLido } from "./leitores";
 
-export type Destino = { tipo: "conta" | "cartao"; id: string };
+// "negocio": extrato da conta do Studio ou do Espaço (os lançamentos ficam no caixa do negócio)
+export type Destino = { tipo: "conta" | "cartao" | "negocio"; id: string };
 
 export type NovoLancamento = Omit<Lancamento, "id" | "criado_em">;
 
@@ -23,7 +24,14 @@ type Base = {
   cartoes: Cartao[];
   fontes: FonteRenda[];
   lancamentos: Lancamento[]; // casa e negócios juntos, para não lançar duas vezes
+  negocios?: Negocio[];
 };
+
+/** Negócios com caixa próprio (Studio, Espaço). A Plantrix só marca gastos da casa e fica de fora. */
+export const negociosComCaixa = (negocios: Negocio[] = []) => negocios.filter((n) => n.ativo !== false && !n.so_marcacao);
+
+// banco da conta de cada negócio, quando não há conta da casa com esse nome
+const BANCO_DO_NEGOCIO: Partial<Record<Banco, string>> = { inter: "espaco", banco_do_brasil: "studio" };
 
 const NOME_BANCO: Record<Banco, string | null> = {
   mercado_pago: "mercado pago",
@@ -36,7 +44,7 @@ const NOME_BANCO: Record<Banco, string | null> = {
 const simples = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 /** Qual conta ou cartão do app combina com o arquivo (pelo nome do banco). */
-export function sugerirDestino(arq: ArquivoLido, base: Pick<Base, "contas" | "cartoes">): Destino | null {
+export function sugerirDestino(arq: ArquivoLido, base: Pick<Base, "contas" | "cartoes" | "negocios">): Destino | null {
   const nome = NOME_BANCO[arq.banco];
   if (!nome) return null;
   if (arq.tipo === "fatura") {
@@ -44,7 +52,10 @@ export function sugerirDestino(arq: ArquivoLido, base: Pick<Base, "contas" | "ca
     return c ? { tipo: "cartao", id: c.id } : null;
   }
   const c = base.contas.find((x) => x.ativo !== false && simples(x.nome).includes(nome));
-  return c ? { tipo: "conta", id: c.id } : null;
+  if (c) return { tipo: "conta", id: c.id };
+  const doNegocio = BANCO_DO_NEGOCIO[arq.banco];
+  const n = doNegocio ? negociosComCaixa(base.negocios).find((x) => simples(x.nome).includes(doNegocio)) : undefined;
+  return n ? { tipo: "negocio", id: n.id } : null;
 }
 
 // Pix entre o casal: pelo nome ou pelo CPF que aparece no extrato.
@@ -60,7 +71,9 @@ const centavos = (v: number) => Math.round(v * 100) / 100;
 export function conciliar(arq: ArquivoLido, destino: Destino, base: Base): Linha[] {
   const conta = destino.tipo === "conta" ? base.contas.find((c) => c.id === destino.id) : undefined;
   const cartao = destino.tipo === "cartao" ? base.cartoes.find((c) => c.id === destino.id) : undefined;
-  const dono: Dono = conta?.dono ?? cartao?.dono ?? "casa";
+  const negocio = destino.tipo === "negocio" ? base.negocios?.find((n) => n.id === destino.id) : undefined;
+  // nos negócios quem lança é a Jô (igual à tela de Negócios)
+  const dono: Dono = conta?.dono ?? cartao?.dono ?? (negocio ? "jo" : "casa");
   const usados = new Set<string>();
   // do mais novo para o mais antigo, para o "aprender com o histórico" pegar o jeito mais recente
   const historico = [...base.lancamentos].sort((a, b) => b.data.localeCompare(a.data));
@@ -97,7 +110,11 @@ export function conciliar(arq: ArquivoLido, destino: Destino, base: Base): Linha
         } else {
           bate = (l.parcelas ?? 1) <= 1 && Math.abs(l.valor - item.valor) < 0.011;
         }
+      } else if (negocio) {
+        if (l.negocio_id !== negocio.id || Math.abs(l.valor - item.valor) >= 0.011) continue;
+        bate = l.tipo === (item.sinal === "entra" ? "entrada" : "saida");
       } else if (conta) {
+        if (l.negocio_id) continue; // lançamento do Studio ou do Espaço não é da conta da casa
         if (Math.abs(l.valor - item.valor) >= 0.011 || l.forma === "credito" || (l.forma === "dinheiro" && !l.conta_id)) continue;
         if (item.sinal === "entra") {
           bate = (l.tipo === "entrada" && (l.conta_id === conta.id || !l.conta_id)) || (l.tipo === "transferencia" && l.conta_destino_id === conta.id);
@@ -119,7 +136,13 @@ export function conciliar(arq: ArquivoLido, destino: Destino, base: Base): Linha
   function doHistorico(item: ItemLido, tipo: Lancamento["tipo"]) {
     const chave = chaveDoExtrato(item.descricao);
     if (!chave) return undefined;
-    return historico.find((l) => l.tipo === tipo && chaveDoExtrato(l.descricao) === chave && (l.categoria_id || l.fonte_id));
+    return historico.find(
+      (l) =>
+        l.tipo === tipo &&
+        (l.negocio_id ?? null) === (negocio?.id ?? null) &&
+        chaveDoExtrato(l.descricao) === chave &&
+        (l.categoria_id || l.fonte_id || (negocio && l.grupo)),
+    );
   }
 
   function fonteProvavel(item: ItemLido): string | null {
@@ -188,6 +211,29 @@ export function conciliar(arq: ArquivoLido, destino: Destino, base: Base): Linha
       criado_por: null,
       ...(item.idBanco ? { id_banco: item.idBanco } : {}),
     } as const;
+
+    if (negocio) {
+      const tipo = item.sinal === "entra" ? "entrada" : "saida";
+      const hist = doHistorico(item, tipo);
+      // Pix do negócio para a própria Jô: é a sobra indo para a casa, não é gasto do negócio
+      const paraJo = tipo === "saida" && DA_JO.test(item.original);
+      const grupoPadrao = tipo === "entrada" ? (/studio/i.test(simples(negocio.nome)) ? "aluno" : "aluguel") : "variavel";
+      return {
+        item,
+        situacao: "falta",
+        marcado: !paraJo,
+        motivo: paraJo ? "Pix para a Jô: parece sobra do negócio indo para a casa. Marque se quiser lançar como saída." : undefined,
+        novo: {
+          ...base0,
+          tipo,
+          conta_id: null,
+          fonte_id: null,
+          categoria_id: hist?.categoria_id ?? null,
+          negocio_id: negocio.id,
+          grupo: hist?.grupo ?? grupoPadrao,
+        },
+      };
+    }
 
     // Pix entre o Diego e a Jô: é "entre contas", não é gasto nem renda.
     const outro: Dono | null = dono === "diego" && DA_JO.test(item.original) ? "jo" : dono === "jo" && DO_DIEGO.test(item.original) ? "diego" : null;

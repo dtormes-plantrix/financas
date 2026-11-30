@@ -8,7 +8,7 @@ import { useMemo, useState } from "react";
 import { Pagina } from "@/components/Navegacao";
 import { useSessao } from "@/components/Sessao";
 import { criarVarios } from "@/lib/dados";
-import { conciliar, sugerirDestino, type Destino, type Linha } from "@/lib/extrato/conciliar";
+import { conciliar, negociosComCaixa, sugerirDestino, type Destino, type Linha } from "@/lib/extrato/conciliar";
 import { lerArquivo, type ArquivoLido } from "@/lib/extrato/leitores";
 import { decodificarOfx, ehOfx, lerOfx } from "@/lib/extrato/ofx";
 import { textoDoPdf } from "@/lib/extrato/texto";
@@ -38,6 +38,7 @@ export default function Importar() {
       cartoes: dados.cartoes,
       fontes: dados.fontes,
       lancamentos: [...dados.lancamentos, ...dados.lancamentosNegocios],
+      negocios: dados.negocios,
     });
   }, [arq, destino, dados]);
 
@@ -112,6 +113,7 @@ export default function Importar() {
   }
 
   const opcoes = arq?.tipo === "fatura" ? dados.cartoes : dados.contas;
+  const negocios = arq?.tipo === "extrato" ? negociosComCaixa(dados.negocios) : [];
 
   return (
     <Pagina>
@@ -149,19 +151,33 @@ export default function Importar() {
                 ? `✓ Li ${arq.itens.length} linhas e a conta bate com o banco (${reais(arq.totalDoBanco)})`
                 : `Atenção: li ${arq.itens.length} linhas, mas a soma deu ${reais(arq.soma)} e o banco diz ${reais(arq.totalDoBanco)}. Confira antes de lançar.`}
             </div>
-            <label htmlFor="destino" className="rotulo mt-3">{arq.tipo === "fatura" ? "Cartão" : "Conta"}</label>
+            <label htmlFor="destino" className="rotulo mt-3">{arq.tipo === "fatura" ? "Cartão" : "Conta (da casa ou do negócio)"}</label>
             <select
               id="destino"
               className="campo"
-              value={destino?.id ?? ""}
+              value={destino ? (destino.tipo === "negocio" ? `n:${destino.id}` : destino.id) : ""}
               onChange={(e) => {
-                setDestino(e.target.value ? { tipo: arq.tipo === "fatura" ? "cartao" : "conta", id: e.target.value } : null);
+                const v = e.target.value;
+                setDestino(
+                  !v ? null : v.startsWith("n:") ? { tipo: "negocio", id: v.slice(2) } : { tipo: arq.tipo === "fatura" ? "cartao" : "conta", id: v },
+                );
                 setDesmarcados(new Set());
                 setMarcadosExtra(new Set());
               }}
             >
               <option value="">Escolha…</option>
-              {opcoes.map((o) => <option key={o.id} value={o.id}>{o.nome}</option>)}
+              {negocios.length ? (
+                <>
+                  <optgroup label="Casa">
+                    {opcoes.map((o) => <option key={o.id} value={o.id}>{o.nome}</option>)}
+                  </optgroup>
+                  <optgroup label="Negócios">
+                    {negocios.map((n) => <option key={n.id} value={`n:${n.id}`}>{n.nome}</option>)}
+                  </optgroup>
+                </>
+              ) : (
+                opcoes.map((o) => <option key={o.id} value={o.id}>{o.nome}</option>)
+              )}
             </select>
           </div>
 
