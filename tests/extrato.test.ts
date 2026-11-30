@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lerArquivo, limparDescricao } from "../src/lib/extrato/leitores";
-import { conciliar } from "../src/lib/extrato/conciliar";
+import { conciliar, sugerirDestino } from "../src/lib/extrato/conciliar";
 import { montarLinhas } from "../src/lib/extrato/texto";
 import type { Cartao, Conta, Lancamento } from "../src/lib/tipos";
 
@@ -174,5 +174,40 @@ Subtotal Encargos   20,00
 02/nov 10:00   Presencial   Padaria   R$ 99,00`)!;
     expect(r.confere).toBe(true);
     expect(r.itens.find((i) => i.descricao === "Juros e IOF do cartão")).toMatchObject({ data: "2026-11-13", valor: 20 });
+  });
+});
+
+describe("extrato da conta de um negócio", () => {
+  const negocios = [
+    { id: "studio", nome: "Studio Pilates", fonte_id: null, ativo: true },
+    { id: "espaco", nome: "Espaço Soletti", fonte_id: null, ativo: true },
+    { id: "plantrix", nome: "Plantrix", fonte_id: null, ativo: true, so_marcacao: true },
+  ];
+  const arq = {
+    banco: "banco_do_brasil" as const,
+    tipo: "extrato" as const,
+    titulo: "Extrato BB",
+    soma: 0,
+    totalDoBanco: 0,
+    confere: true,
+    itens: [
+      { data: "2026-11-03", descricao: "ALUNA UM", original: "Pix - Recebido ALUNA UM", valor: 440, sinal: "entra" as const },
+      { data: "2026-11-05", descricao: "FORNECEDOR X", original: "Pix - Enviado FORNECEDOR X", valor: 80, sinal: "sai" as const },
+      { data: "2026-11-27", descricao: "Joanice Soletti Tormes", original: "Pix - Enviado Joanice Soletti Tormes", valor: 8100, sinal: "sai" as const },
+    ],
+  };
+
+  it("sugere o Studio para o Banco do Brasil e o Espaço para o Inter", () => {
+    expect(sugerirDestino(arq, { contas, cartoes, negocios })).toEqual({ tipo: "negocio", id: "studio" });
+    expect(sugerirDestino({ ...arq, banco: "inter" }, { contas, cartoes, negocios })).toEqual({ tipo: "negocio", id: "espaco" });
+  });
+
+  it("lança no caixa do negócio, reconhece o que já está lá e deixa o Pix para a Jô desmarcado", () => {
+    const ja = lanc({ id: "x", tipo: "saida", valor: 80, data: "2026-11-05", conta_id: null, negocio_id: "studio" });
+    const linhas = conciliar(arq, { tipo: "negocio", id: "studio" }, { contas, cartoes, fontes, lancamentos: [ja], negocios });
+    expect(linhas[0].novo).toMatchObject({ tipo: "entrada", negocio_id: "studio", grupo: "aluno", conta_id: null, de_quem: "jo" });
+    expect(linhas[1].situacao).toBe("lancado");
+    expect(linhas[2].marcado).toBe(false);
+    expect(linhas[2].novo?.negocio_id).toBe("studio");
   });
 });
