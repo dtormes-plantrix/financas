@@ -35,6 +35,15 @@ apagar o último. Só os números do Diego e da Jô são atendidos.
 
 - Meta: grátis quando vocês escrevem e o app responde (em até 24 horas).
 - Anthropic: centavos por recado (mesma IA da leitura de comprovantes).
+- Groq (áudios): o plano grátis cobre o uso da casa com folga.
+
+## Áudio
+
+Mande um áudio falando o gasto ("gastei 85 no mercado no cartão MP"). O app transcreve
+com o Whisper da Groq, responde "🎤 Entendi: ..." e segue como se fosse texto (vale também
+para "resumo", "vencidas", "paguei 1 3", "desfaz", "sim"/"não").
+
+Precisa da variável `GROQ_API_KEY` na Vercel (chave criada em console.groq.com > API Keys).
 
 ## Relatório e avisos de orçamento
 

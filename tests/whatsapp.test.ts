@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { normalizar } from "../src/lib/comprovante";
-import { assinaturaValida, ehDesfazer, lerPessoas, montarLancamento, quemEnviou, recadosDoPacote, textoConfirmacao } from "../src/lib/whatsapp";
+import { assinaturaValida, ehDesfazer, lerPessoas, montarLancamento, quemEnviou, recadoDeTexto, recadosDoPacote, textoConfirmacao } from "../src/lib/whatsapp";
 import type { Cartao, Categoria, Conta } from "../src/lib/tipos";
 
 const conta = (id: string, nome: string, dono: "diego" | "jo"): Conta =>
@@ -38,9 +38,18 @@ describe("whatsapp", () => {
       { id: "a", from: "1", type: "text", text: { body: "mercado 85" } },
       { id: "b", from: "1", type: "image", image: { id: "m1", caption: "" } },
       { id: "c", from: "1", type: "sticker" },
+      { id: "d", from: "1", type: "audio", audio: { id: "m2", mime_type: "audio/ogg; codecs=opus", voice: true } },
+      { id: "e", from: "1", type: "text", text: { body: "resumo" } },
     ], statuses: [{}] } }] }] };
-    expect(recadosDoPacote(pacote).map((r) => r.tipo)).toEqual(["texto", "arquivo", "outro"]);
+    expect(recadosDoPacote(pacote).map((r) => r.tipo)).toEqual(["texto", "arquivo", "outro", "audio", "relatorio"]);
     expect(recadosDoPacote({ entry: [{ changes: [{ value: { statuses: [{}] } }] }] })).toEqual([]);
+  });
+
+  it("áudio transcrito vira o mesmo recado que o texto", () => {
+    const b = { id: "x", de: "1" };
+    expect(recadoDeTexto(b, "Gastei 85 no mercado")).toEqual({ ...b, tipo: "texto", texto: "Gastei 85 no mercado" });
+    expect(recadoDeTexto(b, "Resumo").tipo).toBe("relatorio");
+    expect(recadoDeTexto(b, "paguei 1 e 3")).toEqual({ ...b, tipo: "baixa", quais: [1, 3] });
   });
 
   it("monta a compra no cartão certo, com categoria", () => {

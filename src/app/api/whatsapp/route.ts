@@ -1,7 +1,7 @@
 // Endereço que recebe os recados do WhatsApp (WhatsApp Cloud API, da Meta).
 //  - GET: a Meta confere o endereço uma vez, quando a gente cola ele no painel dela.
 //  - POST: chega um recado. Responde "ok" na hora e faz o trabalho logo depois:
-//    texto ("mercado 85 cartão MP") ou foto/PDF de comprovante viram lançamento;
+//    texto ("mercado 85 cartão MP"), áudio (transcrito pela Groq) ou foto/PDF de comprovante viram lançamento;
 //    "desfaz" apaga o último lançamento que veio do WhatsApp.
 //    Se parecer repetido (mesmo valor e descrição parecida há poucos dias), pergunta
 //    "Lançar mesmo assim?" com botões Sim/Não e guarda o lançamento em whatsapp_pendentes.
@@ -27,6 +27,7 @@ import {
   lerPessoas,
   montarLancamento,
   quemEnviou,
+  recadoDeTexto,
   recadosDoPacote,
   textoConfirmacao,
   type Recado,
@@ -100,6 +101,14 @@ async function tratar(recado: Recado) {
   if (repetido.error) throw new Error("Falta rodar a atualização 0010_whatsapp.sql no Supabase.");
   if (repetido.data.length) return;
 
+  // Áudio: transcreve, mostra o que entendeu e segue como se fosse texto digitado.
+  if (r.tipo === "audio") {
+    const texto = await transcrever(r.midiaId);
+    if (!texto) return responder(r.de, "🎤 Não consegui entender o áudio. Pode mandar de novo ou escrever?");
+    await responder(r.de, `🎤 Entendi: "${texto}"`);
+    r = recadoDeTexto({ id: r.id, de: r.de }, texto.replace(/[.!?]+$/, ""));
+  }
+
   const membro = await s.from("membros").select("user_id").eq("apelido", quem).limit(1);
   const criadoPor: string | null = membro.data?.[0]?.user_id ?? null;
 
@@ -117,7 +126,7 @@ async function tratar(recado: Recado) {
     r = { id: r.id, de: r.de, tipo: "texto", texto: `paguei ${r.quais === "todas" ? "todas" : r.quais.join(" ")}` };
   }
   if (r.tipo === "relatorio") return responder(r.de, textoRelatorio(r.qual, await carregarTudo(s), hojeEmCuiaba()));
-  if (r.tipo === "outro") return responder(r.de, "Por enquanto eu entendo texto, foto e PDF.\n\n" + AJUDA);
+  if (r.tipo === "outro") return responder(r.de, "Por enquanto eu entendo texto, áudio, foto e PDF.\n\n" + AJUDA);
   if (r.tipo === "texto" && ehAjuda(r.texto)) return responder(r.de, AJUDA);
   if (r.tipo === "texto" && ehDesfazer(r.texto)) return desfazer(s, r.de, criadoPor);
 
@@ -293,13 +302,43 @@ async function carregarCadastros(s: SupabaseClient) {
   };
 }
 
-async function baixarMidia(midiaId: string): Promise<{ bytes: Uint8Array; tipo: string }> {
+async function baixarDaMeta(midiaId: string): Promise<{ bytes: Uint8Array; mime: string }> {
   const token = env("WHATSAPP_TOKEN");
   const info = await fetch(`${GRAPH}/${midiaId}`, { headers: { Authorization: `Bearer ${token}` } }).then((x) => x.json());
   if (!info?.url) throw new Error("Não consegui baixar o arquivo do WhatsApp.");
   const arquivo = await fetch(info.url, { headers: { Authorization: `Bearer ${token}` } });
   if (!arquivo.ok) throw new Error("Não consegui baixar o arquivo do WhatsApp.");
-  let bytes: Uint8Array = new Uint8Array(await arquivo.arrayBuffer());
+  return { bytes: new Uint8Array(await arquivo.arrayBuffer()), mime: String(info.mime_type ?? "") };
+}
+
+/** Áudio do WhatsApp -> texto, pelo Whisper da Groq (em português). */
+async function transcrever(midiaId: string): Promise<string> {
+  const chave = env("GROQ_API_KEY");
+  if (!chave) throw new Error("Falta configurar a GROQ_API_KEY na Vercel para eu entender áudios.");
+  const { bytes, mime } = await baixarDaMeta(midiaId);
+  const tipo = mime.split(";")[0].trim() || "audio/ogg";
+  const ext = tipo.includes("mpeg") ? "mp3" : tipo.includes("mp4") || tipo.includes("aac") ? "m4a" : tipo.includes("amr") ? "amr" : "ogg";
+  const form = new FormData();
+  form.append("file", new Blob([bytes as BlobPart], { type: tipo }), `audio.${ext}`);
+  form.append("model", "whisper-large-v3");
+  form.append("language", "pt");
+  form.append("response_format", "json");
+  form.append("temperature", "0");
+  const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${chave}` },
+    body: form,
+  });
+  if (!r.ok) {
+    console.error("Groq não transcreveu:", r.status, await r.text().catch(() => ""));
+    throw new Error(r.status === 401 ? "a GROQ_API_KEY na Vercel está errada." : "não consegui transcrever o áudio agora.");
+  }
+  const { text } = (await r.json()) as { text?: string };
+  return String(text ?? "").trim();
+}
+
+async function baixarMidia(midiaId: string): Promise<{ bytes: Uint8Array; tipo: string }> {
+  let { bytes } = await baixarDaMeta(midiaId);
   let tipo = tipoDoArquivo(bytes);
   if (tipo === "image/heic") {
     bytes = await heicParaJpeg(bytes);
