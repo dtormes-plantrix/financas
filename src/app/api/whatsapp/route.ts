@@ -2,7 +2,7 @@
 //  - GET: a Meta confere o endereço uma vez, quando a gente cola ele no painel dela.
 //  - POST: chega um recado. Responde "ok" na hora e faz o trabalho logo depois:
 //    texto ("mercado 85 cartão MP"), áudio (transcrito pela Groq) ou foto/PDF de comprovante viram lançamento;
-//    "desfaz" apaga o último lançamento que veio do WhatsApp.
+//    "desfaz" apaga o último lançamento que veio do WhatsApp; "busca 60 nubank 28/10" procura lançamentos.
 //    Se parecer repetido (mesmo valor e descrição parecida há poucos dias), pergunta
 //    "Lançar mesmo assim?" com botões Sim/Não e guarda o lançamento em whatsapp_pendentes.
 // Só aceita os números de WHATSAPP_PESSOAS (Diego e Jô). Os demais são ignorados.
@@ -15,6 +15,7 @@ import { carregarTudo } from "@/lib/dados";
 import { reais } from "@/lib/formato";
 import { chaveMes } from "@/lib/fatura";
 import { contasSemBaixa, textoRelatorio, textoSemBaixa } from "@/lib/relatorio";
+import { filtrarBusca, pedidoDeBusca, textoBusca } from "@/lib/busca";
 import { acharRepetido, DIAS_REPETIDO, textoRepetido } from "@/lib/repetido";
 import type { Cartao, Categoria, Conta, GrupoCategoria, Lancamento, RegraCategoria } from "@/lib/tipos";
 import {
@@ -126,6 +127,7 @@ async function tratar(recado: Recado) {
     // "paguei 200" sem lista que combine: segue como um lançamento normal
     r = { id: r.id, de: r.de, tipo: "texto", texto: `paguei ${r.quais === "todas" ? "todas" : r.quais.join(" ")}` };
   }
+  if (r.tipo === "busca") return buscar(s, r.de, r.texto);
   if (r.tipo === "relatorio") return responder(r.de, textoRelatorio(r.qual, await carregarTudo(s), hojeEmCuiaba()));
   if (r.tipo === "outro") return responder(r.de, "Por enquanto eu entendo texto, áudio, foto e PDF.\n\n" + AJUDA);
   if (r.tipo === "texto" && ehAjuda(r.texto)) return responder(r.de, AJUDA);
@@ -266,6 +268,32 @@ async function responderPendente(s: SupabaseClient, para: string, resposta: "sim
   }
   await lancar(s, para, registro, await carregarCadastros(s), hojeEmCuiaba());
   return true;
+}
+
+/** "busca 60 nubank 28/10": procura nos lançamentos (sem data, olha os últimos 12 meses). */
+async function buscar(s: SupabaseClient, para: string, texto: string) {
+  const hoje = hojeEmCuiaba();
+  const [contas, cartoes, membros] = await Promise.all([
+    s.from("contas").select("*"),
+    s.from("cartoes").select("*"),
+    s.from("membros").select("user_id, nome"),
+  ]);
+  const cad = { contas: (contas.data ?? []) as Conta[], cartoes: (cartoes.data ?? []) as Cartao[] };
+  const b = pedidoDeBusca(texto, hoje, cad);
+  if (!b) return responder(para, AJUDA);
+  const de = b.de ?? new Date(Date.parse(hoje) - 365 * 86400000).toISOString().slice(0, 10);
+  const data: Lancamento[] = [];
+  for (let pag = 0; pag < 10; pag++) { // o Supabase devolve no máximo 1000 por vez
+    let q = s.from("lancamentos").select("*").gte("data", de);
+    if (b.ate) q = q.lte("data", b.ate);
+    const r = await q.order("data", { ascending: false }).order("id").range(pag * 1000, pag * 1000 + 999);
+    if (r.error) throw new Error(r.error.message);
+    data.push(...((r.data ?? []) as Lancamento[]));
+    if ((r.data ?? []).length < 1000) break;
+  }
+  const nomes = new Map(((membros.data ?? []) as { user_id: string; nome: string }[]).map((m) => [m.user_id, m.nome]));
+  const quem = (l: Lancamento) => (l.criado_por ? nomes.get(l.criado_por) ?? "?" : "importado");
+  await responder(para, textoBusca(b, filtrarBusca(data, b, cad), quem));
 }
 
 async function desfazer(s: SupabaseClient, para: string, criadoPor: string | null) {

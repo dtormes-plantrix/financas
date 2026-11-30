@@ -55,6 +55,7 @@ Todo dia às 8h (Cuiabá) a Vercel chama `/api/relatorio` (veja `vercel.json`):
 - **Qualquer dia:** aviso quando uma categoria passa de 90% ou estoura o orçamento (uma vez por mês cada).
 - A qualquer hora, mande **resumo** ou **fechamento** no WhatsApp para receber na hora.
 - Mande **vencidas** para ver as contas sem baixa numeradas e responda **paguei 1 3** (ou **paguei todas**). Fatura vira paga; parcela e despesa fixa viram lançamento, como no Calendário do app.
+- Mande **busca** e o que lembrar para achar lançamentos: valor, data (28/10, "28 de outubro" ou só o mês), cartão/conta, pix/débito e um trecho da descrição. Ex.: **busca 60 nubank 28/10**, **procura farmácia outubro**, **tem algum gasto de 150 no pix?**. Funciona por áudio. Mostra até 10, com o total. Sem data, olha os últimos 12 meses.
 
 Regra da Meta: o app só manda texto livre até 24h depois da última mensagem da pessoa. Fora disso, manda um
 **modelo de mensagem** aprovado, com o botão "Ver relatório"; ao tocar, chega o relatório completo.

@@ -2,6 +2,7 @@
 // A rota /api/whatsapp usa estas funções para receber o recado, montar o lançamento e responder.
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { ehBusca } from "./busca";
 import { combinar, type Leitura } from "./comprovante";
 import { dataCurta, NOME_FORMA, reais } from "./formato";
 import type { TipoRelatorio } from "./relatorio";
@@ -44,6 +45,7 @@ export type Recado =
   | { id: string; de: string; tipo: "botao"; resposta: "sim" | "nao" }
   | { id: string; de: string; tipo: "relatorio"; qual: TipoRelatorio }
   | { id: string; de: string; tipo: "vencidas" }
+  | { id: string; de: string; tipo: "busca"; texto: string }
   | { id: string; de: string; tipo: "baixa"; quais: number[] | "todas" }
   | { id: string; de: string; tipo: "outro" };
 
@@ -72,11 +74,12 @@ export function recadosDoPacote(pacote: unknown): Recado[] {
   return lista;
 }
 
-/** Texto digitado (ou áudio já transcrito) -> o recado certo: baixa, vencidas, relatório ou lançamento. */
+/** Texto digitado (ou áudio já transcrito) -> o recado certo: baixa, vencidas, busca, relatório ou lançamento. */
 export function recadoDeTexto(base: { id: string; de: string }, texto: string): Recado {
   const baixa = pedidoDeBaixa(texto);
   if (baixa) return { ...base, tipo: "baixa", quais: baixa };
   if (ehPedidoDeVencidas(texto)) return { ...base, tipo: "vencidas" };
+  if (ehBusca(texto)) return { ...base, tipo: "busca", texto };
   const relatorio = pedidoDeRelatorio(texto);
   if (relatorio) return { ...base, tipo: "relatorio", qual: relatorio };
   return { ...base, tipo: "texto", texto };
@@ -155,6 +158,7 @@ export const AJUDA = [
   "Errou? Responda *desfaz* que eu apago o último que lancei.",
   "Quer ver como está o mês? Mande *resumo* (ou *fechamento*, para o mês passado).",
   "Para dar baixa em contas já pagas, mande *vencidas*.",
+  "Para achar um lançamento, mande *busca* e o que lembrar (ex.: busca 60 nubank 28/10).",
 ].join("\n");
 
 type Cadastros = {
