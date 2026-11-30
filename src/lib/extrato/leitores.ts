@@ -1,5 +1,5 @@
 // Leitores dos PDFs dos bancos (sem IA): extrato da conta e fatura do cartão.
-// Mercado Pago (conta e cartão), Sicredi (conta e cartão) e Nubank (cartão).
+// Mercado Pago (conta e cartão), Sicredi (conta e cartão), Nubank (cartão) e Banco do Brasil (conta).
 // Cada leitor soma o que leu e compara com o total que o banco imprime no PDF.
 
 export type Banco = "mercado_pago" | "nubank" | "sicredi" | "inter" | "banco_do_brasil" | "outro";
@@ -114,7 +114,14 @@ function sicrediExtrato(t: string): ArquivoLido {
 
 function sicrediFatura(t: string): ArquivoLido {
   const v = t.match(/Vencimento (\d\d)\/(\d\d)\/(\d{4})/);
-  const venc = v ? { ano: +v[3], mes: +v[2] } : { ano: new Date().getFullYear(), mes: new Date().getMonth() + 1 };
+  // a fatura nova escreve "Vencimento 13/nov" sem o ano; o ano vem do "Fechamento da próxima fatura"
+  const vCurto = t.match(/Vencimento (\d\d)\/([a-zç]{3})\b/);
+  const anoFech = t.match(/Fechamento da próxima fatura \d\d\/\d\d\/(\d{4})/)?.[1];
+  const venc = v
+    ? { ano: +v[3], mes: +v[2], dia: +v[1] }
+    : vCurto && MESES.includes(vCurto[2])
+    ? { ano: anoFech ? +anoFech : new Date().getFullYear(), mes: MESES.indexOf(vCurto[2]) + 1, dia: +vCurto[1] }
+    : { ano: new Date().getFullYear(), mes: new Date().getMonth() + 1, dia: 13 };
   const total = lerReais(
     t.match(/Total fatura de [a-zç]+ (-?R\$ ?[\d. ]*\d,\d\d)/)?.[1] ?? t.match(/Total desta Fatura\s+(-?[\d. ]*\d,\d\d)/)?.[1] ?? "0",
   );
@@ -144,6 +151,16 @@ function sicrediFatura(t: string): ArquivoLido {
       parcela: parcela && parcela.de > 1 ? parcela : undefined,
     });
   }
+  // Juros do rotativo, encargos e IOF não aparecem na lista de compras, só no resumo
+  const encargos = lerReais(t.match(/Subtotal Encargos\s+(-?[\d.]+,\d\d)/)?.[1] ?? "0");
+  if (encargos > 0)
+    itens.push({
+      data: iso(venc.ano, venc.mes, venc.dia),
+      descricao: "Juros e IOF do cartão",
+      original: "Encargos da fatura (juros, IOF)",
+      valor: encargos,
+      sinal: "sai",
+    });
   const soma = somaFatura(itens);
   return {
     banco: "sicredi",
@@ -198,7 +215,8 @@ function nubankFatura(t: string): ArquivoLido {
     itens,
     soma,
     totalDoBanco: total,
-    confere: Math.abs(soma - total) < 0.01,
+    // o Nubank arredonda as parcelas do parcelamento e às vezes o total fica 1 centavo diferente da soma
+    confere: Math.abs(soma - total) <= 0.011,
   };
 }
 
@@ -347,6 +365,66 @@ function mpExtrato(t: string): ArquivoLido {
   };
 }
 
+// ---------- Banco do Brasil: extrato da conta ----------
+// Cada lançamento ocupa até 3 linhas: o histórico ("Pix - Recebido") em cima, a linha com data, lote,
+// documento e valor "440,00 (+)", e embaixo o detalhe ("03/11 07:46 00085664146168 MARCIO SART").
+// Às vezes o detalhe vem no meio da linha do valor e o resto dele na linha de baixo.
+
+const linhaBb = /^(\d\d)\/(\d\d)\/(\d{4})\s+(\d+)\s+(\S+)(?:\s+(.*?))?\s+([\d.]+,\d\d) \(([+-])\)$/;
+const ehLinhaComData = (l: string) => /^\d\d\/\d\d\/\d{4}\s/.test(l);
+
+function bbExtrato(t: string): ArquivoLido {
+  const linhas = t.split("\n").map((l) => l.trim());
+  const periodo = t.match(/Período: (\d\d) a (\d\d)\/(\d\d)\/(\d{4})/);
+  const sa = t.match(/Saldo Anterior\s+([\d.]+,\d\d) \(([+-])\)/);
+  const ini = sa ? lerReais(sa[1]) * (sa[2] === "-" ? -1 : 1) : 0;
+  const sf = t.match(/S A L D O\s+([\d.]+,\d\d) \(([+-])\)/);
+  const fim = sf ? lerReais(sf[1]) * (sf[2] === "-" ? -1 : 1) : NaN;
+  // "Lançamentos Futuros" (agendados) ficam de fora
+  const corte = linhas.findIndex((l) => /^Lançamentos Futuros/.test(l));
+  const miolo = corte >= 0 ? linhas.slice(0, corte) : linhas;
+  const itens: ItemLido[] = [];
+  for (let i = 0; i < miolo.length; i++) {
+    const m = miolo[i].match(linhaBb);
+    if (!m || /^Saldo/i.test(m[5])) continue;
+    const historico = i > 0 && !ehLinhaComData(miolo[i - 1]) && !/^Dia\s+Lote/.test(miolo[i - 1]) ? miolo[i - 1] : "";
+    let detalhe = m[6] ?? "";
+    // a linha de baixo é detalhe, a não ser que já seja o histórico do próximo lançamento
+    const abaixo = miolo[i + 1] ?? "";
+    const proximoEhLancamento = (() => {
+      const p = (miolo[i + 2] ?? "").match(linhaBb);
+      return !!p && !/^Saldo/i.test(p[5]);
+    })();
+    if (abaixo && !ehLinhaComData(abaixo) && !proximoEhLancamento && !/^(Extrato de Conta|Informações Adicionais)/.test(abaixo))
+      detalhe = `${detalhe} ${abaixo}`.trim();
+    const nome = detalhe
+      .replace(/^\d\d\/\d\d \d\d:\d\d\s+/, "")
+      .replace(/^[\d.\/-]{8,}\s+/, "")
+      .replace(/^Cobrança referente.*$/i, "")
+      .trim();
+    const valor = lerReais(m[7]);
+    if (!valor) continue;
+    const original = `${historico} ${detalhe}`.replace(/\s+/g, " ").trim();
+    itens.push({
+      data: iso(+m[3], +m[2], +m[1]),
+      descricao: nome || historico || original,
+      original,
+      valor,
+      sinal: m[8] === "+" ? "entra" : "sai",
+    });
+  }
+  const soma = centavos(ini + itens.reduce((s, i) => s + (i.sinal === "entra" ? i.valor : -i.valor), 0));
+  return {
+    banco: "banco_do_brasil",
+    tipo: "extrato",
+    titulo: `Extrato Banco do Brasil${periodo ? ` de ${periodo[1]}/${periodo[3]} a ${periodo[2]}/${periodo[3]}/${periodo[4]}` : ""}`,
+    itens,
+    soma,
+    totalDoBanco: Number.isFinite(fim) ? fim : soma,
+    confere: Number.isFinite(fim) && Math.abs(soma - fim) < 0.01,
+  };
+}
+
 // ---------- qual é o arquivo ----------
 
 export function lerArquivo(texto: string): ArquivoLido | null {
@@ -355,5 +433,6 @@ export function lerArquivo(texto: string): ArquivoLido | null {
   if (/Visa Gold final|Total desta Fatura/.test(texto)) return sicrediFatura(texto);
   if (/EXTRATO DE CONTA/.test(texto) && /Saldo inicial/.test(texto)) return mpExtrato(texto);
   if (/Cartão (Visa|Master\w*|Elo)\b.*\[/.test(texto) && /Vencimento/.test(texto)) return mpFatura(texto);
+  if (/Extrato de Conta Corrente/.test(texto) && /Lote\s+Documento/.test(texto)) return bbExtrato(texto);
   return null;
 }
