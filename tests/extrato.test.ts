@@ -128,3 +128,51 @@ describe("conciliar", () => {
     expect(de_novo.filter((l) => l.situacao === "falta")).toHaveLength(0);
   });
 });
+
+describe("Banco do Brasil e encargos do Sicredi", () => {
+  const BB = `Extrato de Conta Corrente
+Período: 01 a 30/11/2026   Agência: 0000-0   Conta: 00000-0
+Lançamentos
+Dia   Lote   Documento   Histórico   Valor
+30/10/2026   Saldo Anterior   0,00 (+)
+Pix - Recebido
+03/11/2026   14397   10000000000001   440,00 (+)
+03/11 07:46 00011122233344 ALUNA UM
+Pix - Recebido
+03/11/2026   14397   10000000000002   03/11 10:33 00055566677788 ALUNO   880,00 (+)
+DOIS
+03/11/2026   14397   Saldo do dia   1.320,00 (+)
+Pix - Enviado
+05/11/2026   13105   110501   80,00 (-)
+05/11 18:33 12.345.678 FORNECEDOR X
+Tarifa Pacote de Serviços
+25/11/2026   13113   100000000000003   15,90 (-)
+Cobrança referente 25/11/2026
+25/11/2026   13105   Saldo do dia   1.224,10 (+)
+30/11/2026   S A L D O   1.224,10 (+)
+Lançamentos Futuros
+Dia   Histórico   Valor`;
+
+  it("lê o extrato do BB e confere com o saldo", () => {
+    const r = lerArquivo(BB)!;
+    expect(r.banco).toBe("banco_do_brasil");
+    expect(r.confere).toBe(true);
+    expect(r.itens.map((i) => [i.data, i.descricao, i.sinal, i.valor])).toEqual([
+      ["2026-11-03", "ALUNA UM", "entra", 440],
+      ["2026-11-03", "ALUNO DOIS", "entra", 880],
+      ["2026-11-05", "FORNECEDOR X", "sai", 80],
+      ["2026-11-25", "Tarifa Pacote de Serviços", "sai", 15.9],
+    ]);
+  });
+
+  it("soma juros e IOF na fatura do Sicredi", () => {
+    const r = lerArquivo(`Visa Gold final 0000   Fechamento da próxima fatura 27/11/2026
+Total fatura de novembro R$ 120,00
+Vencimento 13/nov
+Subtotal Encargos   20,00
+28/out 22:07   Juros De Mora   R$ 1,00
+02/nov 10:00   Presencial   Padaria   R$ 99,00`)!;
+    expect(r.confere).toBe(true);
+    expect(r.itens.find((i) => i.descricao === "Juros e IOF do cartão")).toMatchObject({ data: "2026-11-13", valor: 20 });
+  });
+});

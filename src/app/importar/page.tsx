@@ -73,7 +73,7 @@ export default function Importar() {
         setErro(
           textoOfx
             ? "Não consegui ler esse OFX. Tente exportar de novo no app do banco (formato OFX ou Money)."
-            : "Não reconheci esse PDF. O app lê o extrato da conta do Mercado Pago e do Sicredi e a fatura do cartão do Mercado Pago, do Sicredi e do Nubank. De outros bancos, use o arquivo OFX.",
+            : "Não reconheci esse PDF. O app lê o extrato da conta do Mercado Pago, do Sicredi e do Banco do Brasil e a fatura do cartão do Mercado Pago, do Sicredi e do Nubank. De outros bancos, use o arquivo OFX.",
         );
         return;
       }
@@ -124,7 +124,7 @@ export default function Importar() {
         <input type="file" accept="application/pdf,.pdf,.ofx,.qfx,application/x-ofx,application/ofx" className="hidden" onChange={escolher} disabled={lendo} />
         <span className="block text-lg font-semibold">{lendo ? "Lendo o arquivo…" : arq ? "Escolher outro arquivo" : "Escolher o PDF ou OFX"}</span>
         <span className="mt-1 block text-sm text-tinta/60">
-          OFX de qualquer banco (extrato ou fatura), ou PDF do Mercado Pago, Sicredi e Nubank. O app lê aqui no celular e mostra o
+          OFX de qualquer banco (extrato ou fatura), ou PDF do Mercado Pago, Sicredi, Nubank e Banco do Brasil. O app lê aqui no celular e mostra o
           que já foi lançado e o que falta. Pode importar o mesmo período de novo: o que já entrou não entra duas vezes.
         </span>
       </label>
