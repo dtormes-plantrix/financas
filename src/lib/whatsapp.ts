@@ -43,6 +43,7 @@ export type Recado =
   | { id: string; de: string; tipo: "arquivo"; midiaId: string; legenda: string }
   | { id: string; de: string; tipo: "audio"; midiaId: string }
   | { id: string; de: string; tipo: "botao"; resposta: "sim" | "nao" }
+  | { id: string; de: string; tipo: "acao"; acao: string } // botão Corrigir/Desfazer ou item da lista de cartões e contas
   | { id: string; de: string; tipo: "relatorio"; qual: TipoRelatorio }
   | { id: string; de: string; tipo: "vencidas" }
   | { id: string; de: string; tipo: "busca"; texto: string }
@@ -59,8 +60,12 @@ export function recadosDoPacote(pacote: unknown): Recado[] {
         const base = { id: String(m.id ?? ""), de: String(m.from ?? "") };
         if (!base.id || !base.de) continue;
         if (m.type === "text") lista.push(recadoDeTexto(base, String(m.text?.body ?? "")));
-        else if (m.type === "interactive" && m.interactive?.type === "button_reply")
-          lista.push({ ...base, tipo: "botao", resposta: m.interactive.button_reply?.id === "sim" ? "sim" : "nao" });
+        else if (m.type === "interactive" && m.interactive?.type === "button_reply") {
+          const id = String(m.interactive.button_reply?.id ?? "");
+          if (id.includes(":")) lista.push({ ...base, tipo: "acao", acao: id });
+          else lista.push({ ...base, tipo: "botao", resposta: id === "sim" ? "sim" : "nao" });
+        } else if (m.type === "interactive" && m.interactive?.type === "list_reply")
+          lista.push({ ...base, tipo: "acao", acao: String(m.interactive.list_reply?.id ?? "") });
         else if (m.type === "button" && String(m.button?.payload ?? "").startsWith("relatorio"))
           lista.push({ ...base, tipo: "relatorio", qual: String(m.button.payload).endsWith("fechamento") ? "fechamento" : "semanal" });
         else if (m.type === "button") lista.push({ ...base, tipo: "botao", resposta: ehSim(String(m.button?.text ?? "")) ? "sim" : "nao" });
@@ -155,7 +160,8 @@ export const AJUDA = [
   "• recebi 1500 aluguel",
   "• foto ou PDF de um comprovante",
   "• áudio falando o gasto (ex.: \"gastei 85 no mercado no cartão MP\")",
-  "Errou? Responda *desfaz* que eu apago o último que lancei.",
+  "Errou? Toque em *Corrigir* embaixo do lançamento, ou escreva, por exemplo: *corrige cartão nubank*, *corrige valor 85*, *corrige categoria mercado*, *corrige data 28/11*.",
+  "Para apagar o último que lancei, responda *desfaz*.",
   "Quer ver como está o mês? Mande *resumo* (ou *fechamento*, para o mês passado).",
   "Para dar baixa em contas já pagas, mande *vencidas*.",
   "Para achar um lançamento, mande *busca* e o que lembrar (ex.: busca 60 nubank 28/10).",
@@ -167,6 +173,7 @@ type Cadastros = {
   categoriasDaCasa: Categoria[];
   regras: RegraCategoria[];
   lancamentos: Lancamento[];
+  finais?: Record<string, string>; // final do cartão (4 dígitos) -> id do cartão, aprendido nas correções
 };
 
 /** Leitura da IA -> registro da tabela lancamentos, escolhendo conta, cartão e categoria. */
@@ -184,7 +191,8 @@ export function montarLancamento(
   let forma = tipo === "transferencia" ? "pix" : l.forma;
   let cartao: Cartao | undefined;
   if (forma === "credito") {
-    cartao = combinar(cartoes, l.instituicao) ?? daPessoa(cartoes);
+    const peloFinal = l.final_cartao ? cartoes.find((x) => x.id === c.finais?.[l.final_cartao!]) : undefined;
+    cartao = peloFinal ?? combinar(cartoes, l.instituicao) ?? daPessoa(cartoes);
     if (!cartao) forma = "pix"; // sem cartão cadastrado não dá para lançar no crédito
   }
   const conta = forma === "credito" ? undefined : combinar(contas, l.instituicao) ?? daPessoa(contas);
@@ -228,6 +236,122 @@ export function textoConfirmacao(r: Partial<Lancamento>, c: Pick<Cadastros, "con
     `✅ Lancei: ${nomeTipo} de ${reais(r.valor ?? 0)}`,
     [r.descricao, categoria && `categoria ${categoria}`, `${onde.trim()}${para}`, quando].filter(Boolean).join(" · "),
     r.tipo === "saida" && !categoria ? "Sem categoria: escolha no app em Lançamentos." : "",
-    "Errou? Responda *desfaz*.",
   ].filter(Boolean).join("\n");
+}
+
+// ---------- correção pelo WhatsApp ----------
+
+/** "corrige cartão nubank", "era no pix", "muda valor 85"... */
+export function ehCorrecao(texto: string): boolean {
+  return /^(corrige|corrigir|corrija|correcao|corrigi|troca|trocar|troque|muda|mudar|mude|era)\b/.test(semAcento(texto));
+}
+
+type CadastrosCorrecao = Pick<Cadastros, "contas" | "cartoes" | "categoriasDaCasa">;
+
+/** Apelidos que o casal usa -> nome do banco. */
+function expandir(t: string): string {
+  return ` ${t} `.replace(/ mp /g, " mercado pago ").replace(/ nu /g, " nubank ").replace(/ bb /g, " banco do brasil ").trim();
+}
+
+/**
+ * Recado de correção -> o que muda no lançamento (ou null se não entendeu).
+ * Entende cartão/conta, forma (pix, débito, crédito, dinheiro), valor, categoria e data.
+ */
+export function pedidoDeCorrecao(
+  texto: string,
+  atual: Partial<Lancamento>,
+  c: CadastrosCorrecao,
+  hoje: string,
+): Partial<Lancamento> | null {
+  let t = expandir(semAcento(texto).replace(/[!?]/g, " ").replace(/\s+/g, " "))
+    .replace(/^(corrige|corrigir|corrija|correcao|corrigi|troca|trocar|troque|muda|mudar|mude|era)\b\s*/, "")
+    .replace(/^(o|a|no|na|pra|para|pro)\s+/, "");
+  const muda: Partial<Lancamento> = {};
+
+  // categoria: tudo depois da palavra "categoria"
+  const cat = /\bcategoria\s+(?:para\s+|pra\s+|de\s+)?(.+)$/.exec(t);
+  if (cat) {
+    const achada = acharCategoria(cat[1], c.categoriasDaCasa);
+    if (!achada) return null;
+    muda.categoria_id = achada.id;
+    t = t.slice(0, cat.index).trim();
+  }
+
+  // data: 28/11, 28/11/2026, ontem, hoje
+  const d = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/.exec(t);
+  if (d) {
+    const ano = d[3] ? (d[3].length === 2 ? `20${d[3]}` : d[3]) : hoje.slice(0, 4);
+    const data = `${ano}-${d[2].padStart(2, "0")}-${d[1].padStart(2, "0")}`;
+    if (!Number.isNaN(Date.parse(data))) muda.data = data > hoje && !d[3] ? `${Number(ano) - 1}${data.slice(4)}` : data;
+    t = t.replace(d[0], " ");
+  } else if (/\bontem\b/.test(t)) {
+    muda.data = new Date(Date.parse(hoje) - 86400000).toISOString().slice(0, 10);
+    t = t.replace(/\bontem\b/, " ");
+  } else if (/\bhoje\b/.test(t) && /\bdata\b/.test(t)) {
+    muda.data = hoje;
+    t = t.replace(/\bhoje\b/, " ");
+  }
+  t = t.replace(/\bdata\b/, " ");
+
+  // valor: "valor 85", "85,90", "r$ 1.200"
+  const v = /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/.exec(t);
+  if (v) {
+    const n = Number(v[1].replace(/\.(?=\d{3}\b)/g, "").replace(",", "."));
+    if (n > 0) muda.valor = Math.round(n * 100) / 100;
+    t = t.replace(v[0], " ");
+  }
+  t = t.replace(/\b(valor|reais|real|de|do|da|em|no|na|o|a|pra|para|pro|e|foi|era|nao|errado|certo|e o)\b/g, " ").replace(/\s+/g, " ").trim();
+
+  // forma e onde
+  const querCartao = /\b(cartao|credito)\b/.test(t);
+  const querDebito = /\bdebito\b/.test(t);
+  const querPix = /\bpix\b/.test(t);
+  const querDinheiro = /\bdinheiro\b/.test(t);
+  const nome = t.replace(/\b(cartao|credito|debito|pix|dinheiro|conta|banco)\b/g, " ").replace(/\s+/g, " ").trim();
+  const cartoes = c.cartoes.filter((x) => x.ativo);
+  const contas = c.contas.filter((x) => x.ativo);
+  const cartaoAchado = nome ? combinar(cartoes, nome) : undefined;
+  const contaAchada = nome ? combinar(contas, nome) : undefined;
+
+  const categoriaExata = nome && !querCartao && !querDebito && !querPix && !querDinheiro
+    ? c.categoriasDaCasa.find((x) => semAcento(x.nome) === nome) : undefined;
+
+  if (categoriaExata) muda.categoria_id = categoriaExata.id;
+  else if (querCartao || (!querDebito && !querPix && !querDinheiro && cartaoAchado && (atual.forma === "credito" || !contaAchada))) {
+    const k = cartaoAchado ?? (atual.cartao_id ? cartoes.find((x) => x.id === atual.cartao_id) : undefined);
+    if (!k || (nome && !cartaoAchado)) return null;
+    Object.assign(muda, { forma: "credito", cartao_id: k.id, conta_id: null });
+  } else if (querDebito || querPix || querDinheiro || contaAchada) {
+    const forma = querDebito ? "debito" : querPix ? "pix" : querDinheiro ? "dinheiro" : atual.forma === "credito" ? "debito" : atual.forma;
+    const k = contaAchada ?? (atual.conta_id ? contas.find((x) => x.id === atual.conta_id) : undefined) ?? contas[0];
+    if (nome && !contaAchada) return null;
+    Object.assign(muda, { forma, conta_id: k?.id ?? null, cartao_id: null, parcelas: 1 });
+  } else if (nome && !muda.categoria_id) {
+    // só um nome que não é banco: tenta como categoria ("corrige mercado")
+    const achada = acharCategoria(nome, c.categoriasDaCasa);
+    if (!achada) return null;
+    muda.categoria_id = achada.id;
+  }
+  return Object.keys(muda).length ? muda : null;
+}
+
+function acharCategoria(texto: string, lista: Categoria[]): Categoria | undefined {
+  const alvo = semAcento(texto).trim();
+  if (!alvo) return undefined;
+  return lista.find((x) => semAcento(x.nome) === alvo)
+    ?? lista.find((x) => semAcento(x.nome).startsWith(alvo) || alvo.startsWith(semAcento(x.nome)))
+    ?? lista.find((x) => semAcento(x.nome).split(/\s+/).some((p) => p.length > 3 && alvo.includes(p)));
+}
+
+/** Itens da lista "Qual o certo?" (o WhatsApp aceita até 10, com título de até 24 letras). */
+export function opcoesDeCorrecao(lancId: string, final: string | null, c: Pick<Cadastros, "contas" | "cartoes">) {
+  const fim = final ? `:${final}` : "";
+  const cartoes = c.cartoes.filter((x) => x.ativo).slice(0, 10)
+    .map((k) => ({ id: `cartao:${lancId}:${k.id}${fim}`, title: `Cartão ${k.nome}`.slice(0, 24) }));
+  const contas = c.contas.filter((x) => x.ativo).slice(0, 10 - cartoes.length)
+    .map((k) => ({ id: `conta:${lancId}:${k.id}`, title: `Pix/débito ${k.nome}`.slice(0, 24) }));
+  return [
+    ...(cartoes.length ? [{ title: "Cartões de crédito", rows: cartoes }] : []),
+    ...(contas.length ? [{ title: "Contas", rows: contas }] : []),
+  ];
 }

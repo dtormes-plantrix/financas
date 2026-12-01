@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { normalizar } from "../src/lib/comprovante";
-import { assinaturaValida, ehDesfazer, lerPessoas, montarLancamento, quemEnviou, promptDaTranscricao, recadoDeTexto, recadosDoPacote, textoConfirmacao } from "../src/lib/whatsapp";
+import { assinaturaValida, ehCorrecao, ehDesfazer, opcoesDeCorrecao, pedidoDeCorrecao, lerPessoas, montarLancamento, quemEnviou, promptDaTranscricao, recadoDeTexto, recadosDoPacote, textoConfirmacao } from "../src/lib/whatsapp";
 import type { Cartao, Categoria, Conta } from "../src/lib/tipos";
 
 const conta = (id: string, nome: string, dono: "diego" | "jo"): Conta =>
@@ -76,5 +76,44 @@ describe("whatsapp", () => {
   it("entende o desfaz", () => {
     expect(ehDesfazer("Desfaz")).toBe(true);
     expect(ehDesfazer("mercado 85")).toBe(false);
+  });
+
+  it("botões Corrigir/Desfazer e item da lista viram ação", () => {
+    const pacote = (interactive: unknown) => ({ entry: [{ changes: [{ value: { messages: [{ id: "w1", from: "556599", type: "interactive", interactive }] } }] }] });
+    expect(recadosDoPacote(pacote({ type: "button_reply", button_reply: { id: "corrigir:L1:7557" } }))[0]).toMatchObject({ tipo: "acao", acao: "corrigir:L1:7557" });
+    expect(recadosDoPacote(pacote({ type: "list_reply", list_reply: { id: "cartao:L1:k2:7557" } }))[0]).toMatchObject({ tipo: "acao", acao: "cartao:L1:k2:7557" });
+    expect(recadosDoPacote(pacote({ type: "button_reply", button_reply: { id: "sim" } }))[0]).toMatchObject({ tipo: "botao", resposta: "sim" });
+  });
+
+  it("aprende o cartão pelo final", () => {
+    const l = normalizar({ tipo: "saida", valor: 50, forma: "credito", instituicao: "Mercado Pago", final_cartao: "1234" });
+    expect(montarLancamento(l, "diego", { ...cad, finais: { "1234": "k2" } }, extra).cartao_id).toBe("k2");
+    expect(montarLancamento(l, "diego", cad, extra).cartao_id).toBe("k1");
+  });
+
+  it("entende a correção escrita", () => {
+    const atual = { tipo: "saida", forma: "credito", cartao_id: "k1", conta_id: null } as const;
+    const h = "2026-12-01";
+    expect(ehCorrecao("Corrige cartão nubank")).toBe(true);
+    expect(ehCorrecao("mercado 85")).toBe(false);
+    expect(pedidoDeCorrecao("corrige cartão nubank", atual, cad, h)).toEqual({ forma: "credito", cartao_id: "k2", conta_id: null });
+    expect(pedidoDeCorrecao("era no nu", atual, cad, h)).toMatchObject({ cartao_id: "k2" });
+    expect(pedidoDeCorrecao("corrige pix sicredi", atual, cad, h)).toMatchObject({ forma: "pix", conta_id: "c2", cartao_id: null });
+    expect(pedidoDeCorrecao("corrige débito mp", atual, cad, h)).toMatchObject({ forma: "debito", conta_id: "c1" });
+    expect(pedidoDeCorrecao("corrige valor 85,90", atual, cad, h)).toEqual({ valor: 85.9 });
+    expect(pedidoDeCorrecao("corrige valor 1.200", atual, cad, h)).toEqual({ valor: 1200 });
+    expect(pedidoDeCorrecao("corrige categoria bares", atual, cad, h)).toEqual({ categoria_id: "b" });
+    expect(pedidoDeCorrecao("corrige mercado", atual, cad, h)).toEqual({ categoria_id: "m" });
+    expect(pedidoDeCorrecao("corrige data 28/11", atual, cad, h)).toEqual({ data: "2026-11-28" });
+    expect(pedidoDeCorrecao("corrige ontem", atual, cad, h)).toEqual({ data: "2026-11-30" });
+    expect(pedidoDeCorrecao("corrige cartão itau", atual, cad, h)).toBeNull();
+    expect(pedidoDeCorrecao("corrige", atual, cad, h)).toBeNull();
+  });
+
+  it("monta a lista de cartões e contas com no máximo 10 itens", () => {
+    const secoes = opcoesDeCorrecao("L1", "7557", cad);
+    expect(secoes[0].rows[1]).toEqual({ id: "cartao:L1:k2:7557", title: "Cartão Nubank" });
+    expect(secoes[1].rows[0].id).toBe("conta:L1:c1");
+    expect(secoes.flatMap((x) => x.rows).every((r) => r.title.length <= 24 && r.id.length <= 200)).toBe(true);
   });
 });
