@@ -9,19 +9,37 @@ import { useEffect, useState } from "react";
 import { Pagina } from "@/components/Navegacao";
 import { BarraOrcamento, curto, tom, useCategoriasDaCasa, useResumos } from "@/components/Orcamento";
 import { useSessao } from "@/components/Sessao";
-import { nomeMes, somarMeses } from "@/lib/fatura";
+import { nomeMes, somarMeses, type Mes } from "@/lib/fatura";
 import { dataCurta, NOME_FORMA, reais } from "@/lib/formato";
 import { categoriaDe, gastosPorCategoria, ritmoDoMes, type ItemOrcamento } from "@/lib/orcamento";
-import { noMes, type ResumoMes } from "@/lib/painel";
+import { noMes, resumoDoMes, type ResumoMes } from "@/lib/painel";
+
+const chave = (m: Mes) => `${m.ano}-${String(m.mes).padStart(2, "0")}`;
+const ordem = (m: Mes) => m.ano * 12 + m.mes;
 
 export default function DetalhesDoMes() {
   const { dados } = useSessao();
   const { dia, rAtual, rSeguinte } = useResumos();
-  const [qual, setQual] = useState<"atual" | "seguinte">("atual");
+  const [mes, setMes] = useState<Mes>(rAtual.mes);
+  // ?m=seguinte, ?m=anterior ou ?m=2026-11 abrem direto naquele mês.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("m") === "seguinte") setQual("seguinte");
+    const m = new URLSearchParams(window.location.search).get("m");
+    if (m === "seguinte") setMes(rSeguinte.mes);
+    else if (m === "anterior") setMes(somarMeses(rAtual.mes, -1));
+    else if (m && /^\d{4}-\d{2}$/.test(m)) setMes({ ano: Number(m.slice(0, 4)), mes: Number(m.slice(5, 7)) });
   }, []);
-  const r = qual === "atual" ? rAtual : rSeguinte;
+  const ir = (m: Mes) => {
+    setMes(m);
+    window.history.replaceState(null, "", `/mes?m=${chave(m)}`);
+  };
+
+  const fechado = ordem(mes) < ordem(rAtual.mes);
+  const r =
+    ordem(mes) === ordem(rAtual.mes)
+      ? rAtual
+      : ordem(mes) === ordem(rSeguinte.mes)
+        ? rSeguinte
+        : resumoDoMes(mes, { ...dados, hoje: dia });
   const categorias = useCategoriasDaCasa();
   const itens = gastosPorCategoria(categorias, dados.lancamentos, dados.regras, r.mes, dia);
   const semCategoria = dados.lancamentos.filter((l) => l.tipo === "saida" && noMes(l.data, r.mes) && !categoriaDe(l, dados.regras));
@@ -29,16 +47,70 @@ export default function DetalhesDoMes() {
   return (
     <Pagina larga>
       <h1 className="mb-3 text-xl font-semibold lg:mb-6 lg:text-2xl">Detalhes do mês</h1>
+      <div className="mb-2 flex items-center justify-between gap-2 lg:max-w-xl">
+        <button aria-label="Mês anterior" onClick={() => ir(somarMeses(mes, -1))} className="botao-secundario px-4 py-1.5">‹</button>
+        <div className="text-center">
+          <div className="text-lg font-semibold"><span className="capitalize">{nomeMes(mes)}</span> {mes.ano}</div>
+          <div className="text-xs text-tinta/50">{fechado ? "mês fechado" : ordem(mes) === ordem(rAtual.mes) ? "este mês" : "previsão"}</div>
+        </div>
+        <button aria-label="Próximo mês" onClick={() => ir(somarMeses(mes, 1))} className="botao-secundario px-4 py-1.5">›</button>
+      </div>
       <div className="mb-3 grid grid-cols-2 gap-2 lg:max-w-xl">
-        <Escolha r={rAtual} rotulo="Este mês" ativo={qual === "atual"} onClick={() => setQual("atual")} />
-        <Escolha r={rSeguinte} rotulo="Mês que vem" ativo={qual === "seguinte"} onClick={() => setQual("seguinte")} />
+        <Escolha r={rAtual} rotulo="Este mês" ativo={ordem(mes) === ordem(rAtual.mes)} onClick={() => ir(rAtual.mes)} />
+        <Escolha r={rSeguinte} rotulo="Mês que vem" ativo={ordem(mes) === ordem(rSeguinte.mes)} onClick={() => ir(rSeguinte.mes)} />
       </div>
 
       <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-6">
-        <Conta r={r} hoje={dia} />
+        {fechado ? <Fechamento r={r} /> : <Conta r={r} hoje={dia} />}
         <Categorias itens={itens} ritmo={ritmoDoMes(r.mes, dia)} semCategoria={semCategoria.reduce((s, l) => s + Number(l.valor), 0)} qtdSem={semCategoria.length} mes={nomeMes(r.mes)} />
       </div>
+      <Link href={`/lancamentos?mes=${chave(mes)}&onde=`} className="mb-3 block px-1 text-right text-xs text-tinta/60 underline">
+        Ver todos os lançamentos de {nomeMes(mes)} no Extrato
+      </Link>
     </Pagina>
+  );
+}
+
+/**
+ * Mês que já passou: só o que aconteceu de verdade, sem previsão.
+ * Entrou (o que foi lançado como entrada), saiu (gastos à vista + faturas que venceram no mês) e a sobra.
+ */
+function Fechamento({ r }: { r: ResumoMes }) {
+  const deFontes = r.rendas.filter((x) => x.recebido > 0);
+  const outrasEntradas = r.recebido - deFontes.reduce((s, x) => s + x.recebido, 0);
+  const fixas = r.itensCompromisso.filter((c) => c.pago > 0);
+  const totalFixas = fixas.reduce((s, c) => s + c.pago, 0);
+  const outros = r.gastoAVista - totalFixas;
+  const saiu = r.gastoAVista + r.faturas;
+  const sobra = r.recebido - saiu;
+  const naoEntrou = r.rendas.filter((x) => x.falta > 0);
+  const naoPago = r.itensCompromisso.filter((c) => c.falta > 0);
+
+  return (
+    <div className="cartao mb-3 p-0 text-sm">
+      <div className="px-3 pt-2 text-xs font-medium text-tinta/50">Como fechou {nomeMes(r.mes)}</div>
+      <Abre rotulo="Entrou" valor={r.recebido} cor="text-verde">
+        {deFontes.map((x) => <Sub key={x.fonte.id} rotulo={x.fonte.nome} valor={x.recebido} />)}
+        {Math.abs(outrasEntradas) >= 0.01 && <Sub rotulo="Outras entradas" valor={outrasEntradas} />}
+      </Abre>
+      <Abre rotulo="Saiu" valor={-saiu}>
+        {r.itensFatura.filter((f) => f.valor > 0).map((f) => (
+          <Sub key={f.cartao.id} rotulo={`Fatura ${f.cartao.nome} · dia ${f.cartao.dia_vencimento}${f.informado === null ? " · calculada" : ""}`} valor={-f.valor} />
+        ))}
+        {fixas.map((c) => <Sub key={c.compromisso.id} rotulo={c.compromisso.nome} valor={-c.pago} />)}
+        {Math.abs(outros) >= 0.01 && <Sub rotulo="Outros gastos (Pix, débito, dinheiro)" valor={-outros} />}
+      </Abre>
+      <div className="flex items-center justify-between border-t border-tinta/10 px-3 py-2 font-semibold">
+        <span>Sobra</span>
+        <span className={`tabular-nums ${sobra < 0 ? "text-vermelho" : "text-verde"}`}>{reais(sobra)}</span>
+      </div>
+      {(naoEntrou.length > 0 || naoPago.length > 0) && (
+        <div className="border-t border-tinta/5 bg-amarelo-claro/60 px-3 py-2 text-xs text-tinta/70">
+          {naoEntrou.length > 0 && <p>Não foi lançado como entrada: {naoEntrou.map((x) => `${x.fonte.nome} (${curto(x.falta)})`).join(", ")}.</p>}
+          {naoPago.length > 0 && <p>Ficou sem baixa: {naoPago.map((c) => `${c.compromisso.nome} (${curto(c.falta)})`).join(", ")}.</p>}
+        </div>
+      )}
+    </div>
   );
 }
 

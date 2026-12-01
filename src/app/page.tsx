@@ -37,9 +37,10 @@ export default function Painel() {
             <BlocoSobra r={rAtual} rotulo="Este mês" href="/mes?m=atual" />
             <BlocoSobra r={rSeguinte} rotulo="Mês que vem" href="/mes?m=seguinte" />
           </div>
-          <Link href="/mes" className="mb-3 block px-1 text-right text-xs text-tinta/60 underline">
-            Ver detalhes do mês
-          </Link>
+          <div className="mb-3 flex justify-between px-1 text-xs text-tinta/60">
+            <Link href="/mes?m=anterior" className="underline">‹ Meses anteriores</Link>
+            <Link href="/mes" className="underline">Ver detalhes do mês</Link>
+          </div>
           <AvisoContas />
           <BlocoOrcamento itens={orcamento} ritmo={ritmoDoMes(rAtual.mes, dia)} mes={rAtual.mes} titulo={`Orçamento de ${nomeMes(rAtual.mes)}`} />
           <AvisoFixas />
