@@ -130,6 +130,14 @@ function Lancar() {
       ? cartoes.find((c) => c.id === lerFinais()[l.final_cartao!]) ?? combinar(cartoes, FINAIS_CONHECIDOS[l.final_cartao] ?? null)
       : undefined;
     if (l.forma === "credito") setCartaoId(peloFinal?.id ?? combinar(cartoes, l.instituicao)?.id ?? cartaoId);
+    // o final aprendido no WhatsApp (ou em outro celular) vale também aqui
+    if (l.forma === "credito" && l.final_cartao && !modoDemo) {
+      void supabase().from("cartoes_finais").select("cartao_id").eq("final", l.final_cartao).limit(1)
+        .then(({ data }) => {
+          const k = cartoes.find((c) => c.id === data?.[0]?.cartao_id);
+          if (k) setCartaoId(k.id);
+        });
+    }
     else setContaId(combinar(contas, l.instituicao)?.id ?? contaId);
     if (l.tipo === "transferencia") {
       const destino = combinar(contas, l.instituicao_destino);
@@ -308,6 +316,8 @@ function Lancar() {
         try {
           localStorage.setItem(CHAVE_FINAIS, JSON.stringify({ ...lerFinais(), [finalLido]: cartaoId }));
         } catch {}
+        // guarda para todos (WhatsApp e outros celulares); sem a atualização 0015 só não guarda
+        if (!modoDemo) await supabase().from("cartoes_finais").upsert({ final: finalLido, cartao_id: cartaoId });
       }
       await recarregar();
       if (editando) {
