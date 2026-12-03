@@ -19,6 +19,7 @@ import { reais } from "@/lib/formato";
 import { chaveMes } from "@/lib/fatura";
 import { contasSemBaixa, textoRelatorio, textoSemBaixa } from "@/lib/relatorio";
 import { filtrarBusca, pedidoDeBusca, textoBusca } from "@/lib/busca";
+import { parcelasEmAberto, pedidoDeParcelas, textoParcelas } from "@/lib/parcelas";
 import { acharRepetido, DIAS_REPETIDO, textoRepetido } from "@/lib/repetido";
 import type { Cartao, Categoria, Conta, GrupoCategoria, Lancamento, RegraCategoria } from "@/lib/tipos";
 import {
@@ -135,6 +136,7 @@ async function tratar(recado: Recado) {
     r = { id: r.id, de: r.de, tipo: "texto", texto: `paguei ${r.quais === "todas" ? "todas" : r.quais.join(" ")}` };
   }
   if (r.tipo === "busca") return buscar(s, r.de, r.texto);
+  if (r.tipo === "parcelas") return parcelas(s, r.de, r.texto);
   if (r.tipo === "relatorio") return responder(r.de, textoRelatorio(r.qual, await carregarTudo(s), hojeEmCuiaba()));
   if (r.tipo === "outro") return responder(r.de, "Por enquanto eu entendo texto, áudio, foto e PDF.\n\n" + AJUDA);
   if (r.tipo === "texto" && ehAjuda(r.texto)) return responder(r.de, AJUDA);
@@ -375,6 +377,23 @@ async function buscar(s: SupabaseClient, para: string, texto: string) {
   const nomes = new Map(((membros.data ?? []) as { user_id: string; nome: string }[]).map((m) => [m.user_id, m.nome]));
   const quem = (l: Lancamento) => (l.criado_por ? nomes.get(l.criado_por) ?? "?" : "importado");
   await responder(para, textoBusca(b, filtrarBusca(data, b, cad), quem));
+}
+
+/** "parcelas mercado pago": compras no crédito com parcelas que ainda não venceram (olha 4 anos para trás). */
+async function parcelas(s: SupabaseClient, para: string, texto: string) {
+  const hoje = hojeEmCuiaba();
+  const cartoes = ((await s.from("cartoes").select("*")).data ?? []) as Cartao[];
+  const p = pedidoDeParcelas(texto, cartoes);
+  const de = `${Number(hoje.slice(0, 4)) - 4}${hoje.slice(4)}`;
+  const data: Lancamento[] = [];
+  for (let pag = 0; pag < 10; pag++) {
+    const r = await s.from("lancamentos").select("*").eq("forma", "credito").gt("parcelas", 1).gte("data", de)
+      .order("data", { ascending: false }).order("id").range(pag * 1000, pag * 1000 + 999);
+    if (r.error) throw new Error(r.error.message);
+    data.push(...((r.data ?? []) as Lancamento[]));
+    if ((r.data ?? []).length < 1000) break;
+  }
+  await responder(para, textoParcelas(p, parcelasEmAberto(data, cartoes, hoje, p)));
 }
 
 async function desfazer(s: SupabaseClient, para: string, criadoPor: string | null) {
