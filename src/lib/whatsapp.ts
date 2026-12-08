@@ -3,6 +3,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { ehBusca } from "./busca";
+import { ehPedidoDeParcelas } from "./parcelas";
 import { combinar, type Leitura } from "./comprovante";
 import { dataCurta, NOME_FORMA, reais } from "./formato";
 import type { TipoRelatorio } from "./relatorio";
@@ -47,6 +48,7 @@ export type Recado =
   | { id: string; de: string; tipo: "relatorio"; qual: TipoRelatorio }
   | { id: string; de: string; tipo: "vencidas" }
   | { id: string; de: string; tipo: "busca"; texto: string }
+  | { id: string; de: string; tipo: "parcelas"; texto: string }
   | { id: string; de: string; tipo: "baixa"; quais: number[] | "todas" }
   | { id: string; de: string; tipo: "outro" };
 
@@ -85,6 +87,7 @@ export function recadoDeTexto(base: { id: string; de: string }, texto: string): 
   if (baixa) return { ...base, tipo: "baixa", quais: baixa };
   if (ehPedidoDeVencidas(texto)) return { ...base, tipo: "vencidas" };
   if (ehBusca(texto)) return { ...base, tipo: "busca", texto };
+  if (ehPedidoDeParcelas(texto)) return { ...base, tipo: "parcelas", texto };
   const relatorio = pedidoDeRelatorio(texto);
   if (relatorio) return { ...base, tipo: "relatorio", qual: relatorio };
   return { ...base, tipo: "texto", texto };
@@ -165,6 +168,7 @@ export const AJUDA = [
   "Quer ver como está o mês? Mande *resumo* (ou *fechamento*, para o mês passado).",
   "Para dar baixa em contas já pagas, mande *vencidas*.",
   "Para achar um lançamento, mande *busca* e o que lembrar (ex.: busca 60 nubank 28/10).",
+  "Para ver o que falta das compras parceladas, mande *parcelas* (ou *parcelas mercado pago*, *parcelas geladeira*).",
 ].join("\n");
 
 type Cadastros = {
